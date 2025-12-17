@@ -1,0 +1,8 @@
+{
+  "name": "daad-flow",
+  "version": "1.0.0",
+  "main": "daad-manager.js",
+  "scripts": {
+    "start": "node daad-manager.js"
+  }
+}
