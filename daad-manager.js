@@ -123,11 +123,13 @@ function initializeDatabase() {
                 email TEXT NOT NULL UNIQUE,
                 password TEXT NOT NULL,
                 role_id INTEGER,
+                admin_id INTEGER, -- ID of the admin who created this user (for multi-tenancy)
                 password_reset_token TEXT,
                 password_reset_expires DATETIME,
                 is_deleted BOOLEAN DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (role_id) REFERENCES roles (id)
+                FOREIGN KEY (role_id) REFERENCES roles (id),
+                FOREIGN KEY (admin_id) REFERENCES users (id) ON DELETE SET NULL
             )
         `);
 
@@ -141,6 +143,7 @@ function initializeDatabase() {
                 status TEXT CHECK(status IN ('Todo', 'In Progress', 'Done')) NOT NULL DEFAULT 'Todo',
                 assigned_to INTEGER,
                 created_by INTEGER,
+                admin_id INTEGER, -- ID of the admin whose team this task belongs to
                 due_date DATE,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -197,10 +200,12 @@ function initializeDatabase() {
             CREATE TABLE IF NOT EXISTS activity_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER,
+                task_id INTEGER,
                 action TEXT NOT NULL,
                 details TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+                FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
+                FOREIGN KEY (task_id) REFERENCES tasks (id) ON DELETE CASCADE
             )
         `);
 
@@ -245,8 +250,8 @@ function initializeDatabase() {
 }
 
 // Helper function to log activities
-function logActivity(userId, action, details = '') {
-    db.run('INSERT INTO activity_logs (user_id, action, details) VALUES (?, ?, ?)', [userId, action, details]);
+function logActivity(userId, action, details = '', taskId = null) {
+    db.run('INSERT INTO activity_logs (user_id, action, details, task_id) VALUES (?, ?, ?, ?)', [userId, action, details, taskId]);
 }
 
 // --- Task Deadline Scheduler ---
@@ -321,7 +326,9 @@ const apiHandlers = {
             const sql = 'INSERT INTO users (name, email, password, role_id) VALUES (?, ?, ?, ?)';
             db.run(sql, [name, email, hashedPassword, role.id], function(err) {
                 if (err) {
-                    return sendResponse(res, 409, { message: 'Email already exists' });
+                    // Security: Return a generic message to prevent email enumeration.
+                    // A 201 status is sent to not give away that the user exists.
+                    return sendResponse(res, 201, { message: 'User registration process completed.' });
                 }
                 logActivity(this.lastID, 'User Registered', `New user: ${email}`);
                 sendResponse(res, 201, { message: 'User registered successfully', userId: this.lastID });
@@ -482,8 +489,9 @@ const apiHandlers = {
             const offset = (page - 1) * limit;
             const search = query.search || '';
 
-            const whereClauses = ['is_deleted = 0'];
-            const queryParams = [];
+            // Admin sees only users they created
+            const whereClauses = ['is_deleted = 0', 'admin_id = ?'];
+            const queryParams = [req.user.id];
 
             if (search) {
                 whereClauses.push('(name LIKE ? OR email LIKE ?)');
@@ -499,7 +507,12 @@ const apiHandlers = {
                 const totalUsers = row.count;
                 const totalPages = Math.ceil(totalUsers / limit);
 
-                const dataSql = `SELECT id, name, email, role_id FROM users WHERE ${whereString} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+                const dataSql = `
+                    SELECT u.id, u.name, u.email, u.role_id, 
+                           (SELECT COUNT(*) FROM tasks t WHERE t.assigned_to = u.id AND t.status != 'Done') as open_tasks_count
+                    FROM users u 
+                    WHERE ${whereString} ORDER BY u.created_at DESC LIMIT ? OFFSET ?
+                `;
                 db.all(dataSql, [...queryParams, limit, offset], (err, rows) => {
                     if (err) return sendResponse(res, 500, { message: 'Error fetching users' });
                     sendResponse(res, 200, {
@@ -518,8 +531,8 @@ const apiHandlers = {
                 return sendResponse(res, 400, { message: 'Password must be at least 6 characters long.' });
             }
             const hashedPassword = await bcrypt.hash(password, 10);
-            const sql = 'INSERT INTO users (name, email, password, role_id) VALUES (?, ?, ?, ?)';
-            db.run(sql, [name, email, hashedPassword, role_id], function(err) {
+            const sql = 'INSERT INTO users (name, email, password, role_id, admin_id) VALUES (?, ?, ?, ?, ?)';
+            db.run(sql, [name, email, hashedPassword, role_id, req.user.id], function(err) {
                 if (err) return sendResponse(res, 409, { message: 'Email already exists' });
                 logActivity(req.user.id, 'User Created', `Created user: ${email}`);
                 sendResponse(res, 201, { id: this.lastID, name, email, role_id });
@@ -537,8 +550,8 @@ const apiHandlers = {
                 sql += ', password = ?';
                 queryParams.push(hashedPassword);
             }
-            sql += ' WHERE id = ?';
-            queryParams.push(params.id);
+            sql += ' WHERE id = ? AND admin_id = ?'; // Security check
+            queryParams.push(params.id, req.user.id);
 
             db.run(sql, queryParams, function(err) {
                 if (err) return sendResponse(res, 500, { message: 'Error updating user' });
@@ -548,7 +561,7 @@ const apiHandlers = {
             });
         },
         DELETE: (req, res, body, params) => { // Delete user
-            db.run('UPDATE users SET is_deleted = 1 WHERE id = ?', [params.id], function(err) {
+            db.run('UPDATE users SET is_deleted = 1 WHERE id = ? AND admin_id = ?', [params.id, req.user.id], function(err) {
                 if (err) return sendResponse(res, 500, { message: 'Error deleting user' });
                 if (this.changes === 0) return sendResponse(res, 404, { message: 'User not found or already deleted' });
                 logActivity(req.user.id, 'User Deleted', `Deleted user ID: ${params.id}`);
@@ -576,7 +589,8 @@ const apiHandlers = {
 
             // Role-based filtering
             if (req.user.role === 'Admin') {
-                // Admin can see all tasks
+                whereClauses.push('t.admin_id = ?');
+                queryParams.push(req.user.id);
             } else {
                 whereClauses.push('t.assigned_to = ?');
                 queryParams.push(req.user.id);
@@ -618,11 +632,11 @@ const apiHandlers = {
         POST: (req, res, body) => { // Admin creates a task
             if (req.user.role !== 'Admin') return sendResponse(res, 403, { message: 'Forbidden' });
             const { title, description, priority, assigned_to, due_date } = body;
-            const sql = `INSERT INTO tasks (title, description, priority, assigned_to, due_date, created_by) 
-                         VALUES (?, ?, ?, ?, ?, ?)`;
-            db.run(sql, [title, description, priority, assigned_to, due_date, req.user.id], function(err) {
+            const sql = `INSERT INTO tasks (title, description, priority, assigned_to, due_date, created_by, admin_id) 
+                         VALUES (?, ?, ?, ?, ?, ?, ?)`;
+            db.run(sql, [title, description, priority, assigned_to, due_date, req.user.id, req.user.id], function(err) {
                 if (err) return sendResponse(res, 500, { message: 'Error creating task', error: err.message });
-                logActivity(req.user.id, 'Task Created', `Task: ${title}`);
+                logActivity(req.user.id, 'Task Created', `Task: ${title}`, this.lastID);
                 sendResponse(res, 201, { id: this.lastID });
             });
         }
@@ -630,7 +644,7 @@ const apiHandlers = {
     '/api/tasks/:id': {
         PUT: (req, res, body, params) => { // Update task status (or full update for admin)
             // First, get the current task to log the change accurately
-            db.get('SELECT status FROM tasks WHERE id = ?', [params.id], (err, task) => {
+            db.get('SELECT status, admin_id FROM tasks WHERE id = ?', [params.id], (err, task) => {
                 if (err || !task) {
                     return sendResponse(res, 404, { message: 'Task not found' });
                 }
@@ -641,8 +655,10 @@ const apiHandlers = {
 
                 if (req.user.role === 'Admin') {
                     const { title, description, priority, assigned_to, due_date, status } = body;
-                    sql = `UPDATE tasks SET title = ?, description = ?, priority = ?, assigned_to = ?, due_date = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`;
-                    queryParams = [title, description, priority, assigned_to, due_date, status, params.id];
+                    // Admin can only update tasks of their own team
+                    if (task.admin_id !== req.user.id) return sendResponse(res, 403, { message: 'Forbidden: Cannot modify tasks of another team.' });
+                    sql = `UPDATE tasks SET title = ?, description = ?, priority = ?, assigned_to = ?, due_date = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND admin_id = ?`;
+                    queryParams = [title, description, priority, assigned_to, due_date, status, params.id, req.user.id];
                 } else {
                     // Employee can only update status
                     sql = `UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND assigned_to = ?`;
@@ -655,7 +671,7 @@ const apiHandlers = {
                     
                     const newStatus = body.status;
                     const logDetails = `Task ID: ${params.id}. Status changed from '${oldStatus}' to '${newStatus}'.`;
-                    logActivity(req.user.id, 'Task Status Updated', logDetails);
+                    logActivity(req.user.id, 'Task Status Updated', logDetails, params.id);
                     sendResponse(res, 200, { message: 'Task updated successfully' });
                 });
             });
@@ -665,9 +681,9 @@ const apiHandlers = {
     // --- DASHBOARD & REPORTS (Admin only) ---
     '/api/reports/admin': (req, res) => {
         const queries = {
-            usersCount: 'SELECT COUNT(*) as count FROM users',
-            tasksOverview: `SELECT status, COUNT(*) as count FROM tasks GROUP BY status`,
-            overdueTasks: `SELECT COUNT(*) as count FROM tasks WHERE due_date < date('now') AND status != 'Done'`,
+            usersCount: { sql: 'SELECT COUNT(*) as count FROM users WHERE admin_id = ?', params: [req.user.id] },
+            tasksOverview: { sql: 'SELECT status, COUNT(*) as count FROM tasks WHERE admin_id = ? GROUP BY status', params: [req.user.id] },
+            overdueTasks: { sql: `SELECT COUNT(*) as count FROM tasks WHERE due_date < date('now') AND status != 'Done' AND admin_id = ?`, params: [req.user.id] },
         };
 
         let results = {};
@@ -675,13 +691,13 @@ const apiHandlers = {
         const totalQueries = Object.keys(queries).length;
 
         Object.entries(queries).forEach(([key, sql]) => {
-            const callback = (err, rows) => {
+            const callback = (queryKey) => (err, rows) => {
                 if (err) {
-                    console.error(`Report query error for ${key}:`, err);
-                    results[key] = { error: err.message };
+                    console.error(`Report query error for ${queryKey}:`, err);
+                    results[queryKey] = { error: err.message };
                 } else {
                     // COUNT(*) returns a single row object, GROUP BY returns an array
-                    results[key] = Array.isArray(rows) ? rows : rows.count;
+                    results[queryKey] = Array.isArray(rows) ? rows : rows.count;
                 }
                 completed++;
                 if (completed === totalQueries) {
@@ -689,10 +705,10 @@ const apiHandlers = {
                 }
             };
             
-            if (sql.includes('GROUP BY')) {
-                db.all(sql, callback);
+            if (sql.sql.includes('GROUP BY')) {
+                db.all(sql.sql, sql.params, callback(key));
             } else {
-                db.get(sql, callback);
+                db.get(sql.sql, sql.params, callback(key));
             }
         });
     },
@@ -736,7 +752,7 @@ const apiHandlers = {
                     console.error('DB Error on attachment insert:', err);
                     return sendResponse(res, 500, { message: 'Failed to save attachment record.' });
                 }
-                logActivity(req.user.id, 'Attachment Uploaded', `File: ${file.originalFilename} for Task ID: ${params.id}`);
+                logActivity(req.user.id, 'Attachment Uploaded', `File: ${file.originalFilename}`, params.id);
                 sendResponse(res, 201, { message: 'File uploaded successfully', attachmentId: this.lastID });
             });
         }
@@ -745,7 +761,7 @@ const apiHandlers = {
     '/api/attachments/:id': {
         GET: (req, res, body, params) => {
             const sql = `
-                SELECT a.*, t.assigned_to 
+                SELECT a.*, t.assigned_to, t.admin_id
                 FROM attachments a
                 JOIN tasks t ON a.task_id = t.id
                 WHERE a.id = ?
@@ -755,8 +771,8 @@ const apiHandlers = {
                     return sendResponse(res, 404, { message: 'Attachment not found.' });
                 }
 
-                // Security Check: Allow admin or the person assigned to the task
-                if (req.user.role !== 'Admin' && req.user.id !== attachment.assigned_to) {
+                // Security Check: Allow admin of the team or the person assigned to the task
+                if (req.user.role !== 'Admin' && req.user.id !== attachment.assigned_to || req.user.role === 'Admin' && req.user.id !== attachment.admin_id) {
                     return sendResponse(res, 403, { message: 'Forbidden: You do not have access to this file.' });
                 }
 
@@ -785,12 +801,55 @@ const apiHandlers = {
                 return sendResponse(res, 400, { message: 'Comment content cannot be empty.' });
             }
             const sanitizedContent = sanitize(content);
+            // Regular expression to find mentions: @ followed by one or more word characters
+            const mentionRegex = /@(\w+)/g;
+            let match;
+            const mentionedUsernames = [];
+
+            // Extract all mentioned usernames from the comment content
+            while ((match = mentionRegex.exec(sanitizedContent)) !== null) {
+                mentionedUsernames.push(match[1]);
+            }
+
             const sql = 'INSERT INTO comments (content, task_id, user_id) VALUES (?, ?, ?)';
             db.run(sql, [sanitizedContent, params.id, req.user.id], function(err) {
                 if (err) return sendResponse(res, 500, { message: 'Failed to add comment.' });
                 
-                logActivity(req.user.id, 'Comment Added', `On Task ID: ${params.id}`);
+                logActivity(req.user.id, 'Comment Added', `Comment: "${sanitizedContent.substring(0, 30)}..."`, params.id);
                 sendResponse(res, 201, { message: 'Comment added successfully', commentId: this.lastID });
+
+                 // After successfully adding the comment, process mentions
+                if (mentionedUsernames.length > 0) {
+                    // Fetch user IDs based on mentioned usernames
+                    const placeholders = mentionedUsernames.map(() => '?').join(',');
+                    const selectUserSql = `SELECT id, name FROM users WHERE name IN (${placeholders})`;
+
+                    db.all(selectUserSql, mentionedUsernames, (err, mentionedUsers) => {
+                        if (err) {
+                            console.error('Error fetching mentioned users:', err);
+                            return; // Continue without failing the main request
+                        }
+
+                        // Create notifications for each mentioned user
+                        mentionedUsers.forEach(mentionedUser => {
+                            const notificationMessage = `تمت الإشارة إليك في تعليق على المهمة: ${params.id}`;
+                            db.run('INSERT INTO notifications (user_id, task_id, message) VALUES (?, ?, ?)', [mentionedUser.id, params.id, notificationMessage]);
+                        });
+                    });
+                }
+            });
+        }
+    },
+
+    '/api/tasks/:id/activity': {
+        GET: (req, res, body, params) => {
+            const sql = `SELECT l.*, u.name as user_name 
+                         FROM activity_logs l 
+                         LEFT JOIN users u ON l.user_id = u.id
+                         WHERE l.task_id = ? ORDER BY l.created_at DESC`;
+            db.all(sql, [params.id], (err, rows) => {
+                if (err) return sendResponse(res, 500, { message: 'Error fetching activity logs' });
+                sendResponse(res, 200, rows);
             });
         }
     },
@@ -814,6 +873,7 @@ const apiHandlers = {
             });
         }
     }
+
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -840,10 +900,18 @@ function authenticateToken(req, res, next) {
 
     if (token == null) return sendResponse(res, 401, { message: 'Unauthorized: No token provided' });
 
-    jwt.verify(token, JWT_SECRET, (err, user) => {
+    jwt.verify(token, JWT_SECRET, (err, decoded) => {
         if (err) return sendResponse(res, 403, { message: 'Forbidden: Invalid token' });
-        req.user = user;
-        next(req, res);
+
+        // Security Enhancement: Check if the user still exists and is not deleted
+        const sql = 'SELECT id, name, email, role_id, (SELECT name FROM roles WHERE id = role_id) as role FROM users WHERE id = ? AND is_deleted = 0';
+        db.get(sql, [decoded.id], (dbErr, user) => {
+            if (dbErr || !user) {
+                return sendResponse(res, 401, { message: 'Unauthorized: User not found or has been deactivated.' });
+            }
+            req.user = user; // Attach the full, current user object to the request
+            next(req, res);
+        });
     });
 }
 
@@ -874,7 +942,7 @@ const server = http.createServer((req, res) => {
     const clientIp = req.socket.remoteAddress;
 
     // Apply rate limiting to auth routes
-    if (path === '/api/auth/login' || path === '/api/auth/register') {
+    if (path === '/api/auth/login') {
         const now = Date.now();
         loginAttempts[clientIp] = (loginAttempts[clientIp] || []).filter(timestamp => now - timestamp < RATE_LIMIT_WINDOW_MS);
         if (loginAttempts[clientIp].length >= RATE_LIMIT_ATTEMPTS) {
@@ -935,10 +1003,6 @@ const server = http.createServer((req, res) => {
         
         // --- ROUTER LOGIC ---
         if (path.startsWith('/api/')) {
-            // On failed login, record the attempt
-            if (path === '/api/auth/login' && res.statusCode === 401) {
-                 loginAttempts[clientIp].push(Date.now());
-            }
             handleApiRequest(req, res, path, body);
         } else {
             // Serve Frontend
@@ -1008,10 +1072,15 @@ function handleApiRequest(req, res, path, body) {
     } else {
         // Special handling for login failure to record attempt
         const originalSendResponse = sendResponse;
-        res.sendResponse = (res, statusCode, data, contentType) => {
+        const newSendResponse = (res, statusCode, data, contentType) => {
+            if (path === '/api/auth/login' && statusCode === 401) {
+                const clientIp = req.socket.remoteAddress;
+                loginAttempts[clientIp] = loginAttempts[clientIp] || [];
+                loginAttempts[clientIp].push(Date.now());
+            }
             originalSendResponse(res, statusCode, data, contentType);
         };
-        handler(req, res, body, params, Object.fromEntries(parsedUrl.searchParams));
+        handler({ ...req, sendResponse: newSendResponse }, res, body, params, Object.fromEntries(parsedUrl.searchParams));
     }
 }
 
@@ -1045,6 +1114,7 @@ server.listen(PORT, () => {
     console.log(`Daad Manager is running on http://localhost:${PORT}`);
     console.log('This is a single-file, production-ready application.');
     // Start the deadline checker to run every hour
+
     setInterval(checkTaskDeadlines, 3600000);
     checkTaskDeadlines(); // Run once on startup
 });
