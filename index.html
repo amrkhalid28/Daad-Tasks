@@ -881,29 +881,33 @@
         }
 
         // --- Auth Flow ---
-        dom.loginForm.addEventListener('submit', async function(e) {
+        dom.loginForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             dom.loginError.style.display = 'none';
             const email = document.getElementById('email').value;
             const password = document.getElementById('password').value;
-            await withLoading(this.querySelector('button'), async () => {
-                const data = await apiCall('/api/auth/login', 'POST', { email, password });
-                AppState.token = data.token;
-                AppState.user = data.user;
-                localStorage.setItem('daadToken', data.token);
-                localStorage.setItem('daadUser', JSON.stringify(data.user));
-                initializeApp();
-                // Clear reset token from URL
-                if (window.location.search.includes('resetToken')) {
+            const loginButton = dom.loginForm.querySelector('button');
+
+            try {
+                await withLoading(loginButton, async () => {
+                    const data = await apiCall('/api/auth/login', 'POST', { email, password });
+                    AppState.token = data.token;
+                    AppState.user = data.user;
+                    localStorage.setItem('daadToken', data.token);
+                    localStorage.setItem('daadUser', JSON.stringify(data.user));
+                    initializeApp();
+                    // Clear reset token from URL if present
                     const url = new URL(window.location);
-                    url.search = '';
-                    window.history.replaceState({}, document.title, url);
-                }
-            }).catch(() => {
+                    if (url.searchParams.has('resetToken')) {
+                        url.search = '';
+                        window.history.replaceState({}, document.title, url);
+                    }
+                });
+            } catch (error) {
                 dom.loginError.textContent = 'فشل تسجيل الدخول. تحقق من بياناتك.';
                 dom.loginError.style.display = 'block';
-            });
-        }); // Note: changed to function to get 'this'
+            }
+        });
 
         function logoutAndRedirect() {
             localStorage.removeItem('daadToken');
