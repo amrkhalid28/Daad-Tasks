@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <title>Daad Manager</title>
     <style>
         /* --- Global Styles & Reset --- */
@@ -175,6 +176,13 @@
         .card h3 { color: var(--accent-color); margin-bottom: 10px; }
         .card .value { font-size: 36px; font-weight: bold; color: var(--secondary-color); }
         
+        .dashboard-layout {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            align-items: center;
+        }
+
         /* --- User Management Page --- */
         #users-page { display: none; } /* Hidden by default */
         .users-table {
@@ -195,6 +203,16 @@
             background: var(--glass-bg);
         }
         .users-table tr:last-child td {
+            border-bottom: none;
+        }
+        /* Workload Heatmap Styles */
+        .users-table tr.workload-low { background-color: rgba(46, 204, 113, 0.15); }
+        .users-table tr.workload-medium { background-color: rgba(243, 156, 18, 0.15); }
+        .users-table tr.workload-high { background-color: rgba(231, 76, 60, 0.15); }
+        .workload-indicator {
+            font-size: 12px;
+            font-weight: bold;
+            margin-right: 8px;
             border-bottom: none;
         }
         .users-table .action-btn {
@@ -244,6 +262,35 @@
             color: var(--primary-color);
         }
 
+        /* --- Progress Bar for Tasks --- */
+        .progress-bar-container {
+            width: 100%;
+            background-color: var(--glass-bg);
+            border-radius: var(--border-radius);
+            margin-top: 10px;
+            height: 10px;
+            overflow: hidden;
+            border: 1px solid var(--glass-border);
+        }
+        .progress-bar {
+            height: 100%;
+            background-color: var(--success-color);
+            width: 0%; /* Default width */
+            border-radius: var(--border-radius);
+            transition: width 0.5s ease-in-out;
+            text-align: center;
+            color: white;
+        }
+        .task-item.due-today {
+            border: 2px solid var(--accent-color);
+            animation: pulse-border 1.5s infinite;
+        }
+        @keyframes pulse-border {
+            0% { box-shadow: 0 0 0 0 rgba(213, 197, 160, 0.7); }
+            70% { box-shadow: 0 0 0 10px rgba(213, 197, 160, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(213, 197, 160, 0); }
+        }
+
         /* --- Task Details Modal --- */
         .comments-section { margin-top: 20px; max-height: 200px; overflow-y: auto; padding-right: 10px; }
         .comment-item { background: rgba(0,0,0,0.2); padding: 10px; border-radius: 8px; margin-bottom: 10px; }
@@ -255,6 +302,26 @@
         #task-details-content p { margin-bottom: 10px; }
         #task-details-content strong { color: var(--accent-color); }
 
+        /* --- Activity Timeline --- */
+        .activity-timeline { margin-top: 20px; max-height: 250px; overflow-y: auto; padding-right: 10px; }
+        .timeline-item {
+            position: relative;
+            padding-right: 25px;
+            margin-bottom: 15px;
+            border-right: 2px solid var(--glass-border);
+        }
+        .timeline-item::before {
+            content: '';
+            position: absolute;
+            right: -6px;
+            top: 5px;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background-color: var(--accent-color);
+        }
+        .timeline-meta { font-size: 12px; color: #aaa; }
+        .timeline-content { font-size: 14px; }
         /* --- Pagination --- */
         .pagination-controls {
             display: flex;
@@ -299,6 +366,12 @@
             width: auto;
             padding: 10px 20px;
             margin-bottom: 20px;
+
+        }
+        #trash-btn {
+            background-color: #7f8c8d;
+            width: auto; padding: 10px 20px; margin-bottom: 20px; margin-left: 10px;
+
         }
         #manage-users-btn {
             background-color: var(--accent-color);
@@ -332,6 +405,24 @@
         }
         select option { /* Styles already correct */ }
 
+        /* --- Back to Top Button --- */
+        #back-to-top-btn {
+            display: none; /* Hidden by default */
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            z-index: 99;
+            border: none;
+            outline: none;
+            background-color: var(--accent-color);
+            color: var(--primary-color);
+            cursor: pointer;
+            padding: 10px 15px;
+            border-radius: 50%;
+            font-size: 18px;
+            font-weight: bold;
+        }
+
         /* --- Responsive Design --- */
         @media (max-width: 768px) {
             .container {
@@ -364,6 +455,9 @@
 <body>
 
     <div id="loading-spinner" class="loading-spinner"></div>
+
+    <!-- Back to Top Button -->
+    <button id="back-to-top-btn" title="العودة للأعلى">↑</button>
 
     <!-- Login Page -->
     <div id="login-page">
@@ -421,7 +515,7 @@
                 </div>
                 <span id="user-info"></span>
                 <button id="profile-btn" class="action-btn">ملفي الشخصي</button>
-                <button id="logout-btn" class="action-btn">تسجيل الخروج</button>
+                <button id="logout-btn">تسجيل الخروج</button>
             </div>
         </header>
         
@@ -430,6 +524,8 @@
             <div id="admin-controls">
                 <button id="create-task-btn">إنشاء مهمة جديدة</button>
                 <button id="manage-users-btn">إدارة المستخدمين</button>
+
+                <button id="trash-btn">سلة المحذوفات</button>
             </div>
 
             <!-- Dashboard Section -->
@@ -595,6 +691,9 @@
                 <!-- Task details will be populated here -->
             </div>
             <hr style="border-color: var(--glass-border); margin: 20px 0;">
+            <h3>سجل النشاط</h3>
+            <div class="activity-timeline" id="activity-timeline-container"></div>
+            <hr style="border-color: var(--glass-border); margin: 20px 0;">
             <h3>التعليقات</h3>
             <div class="comments-section" id="comments-container">
                 <!-- Comments will be populated here -->
@@ -632,6 +731,42 @@
         </div>
     </div>
 
+    <!-- Trash Modal -->
+    <div id="trash-modal" class="modal">
+        <div class="modal-content">
+            <h2>سلة المحذوفات (المهام)</h2>
+            <div id="trash-list" style="max-height: 400px; overflow-y: auto; margin-top: 20px;">
+                <!-- Trashed items will be populated here -->
+            </div>
+            <br>
+            <button type="button" onclick="document.getElementById('trash-modal').style.display='none'">إغلاق</button>
+        </div>
+    </div>
+
+    <style>
+        .trashed-item { display: flex; justify-content: space-between; align-items: center; padding: 10px; border-bottom: 1px solid var(--glass-border); }
+        .trashed-item:hover { background-color: var(--glass-bg); }
+        .restore-btn { background-color: var(--success-color); color: white; padding: 5px 10px; width: auto; font-size: 12px; }
+    </style>
+
+
+    <!-- Confirmation Modal -->
+    <div id="confirmation-modal" class="modal">
+        <div class="modal-content" style="max-width: 400px; text-align: center;">
+            <h2 id="confirmation-title">هل أنت متأكد؟</h2>
+            <p id="confirmation-message" style="margin: 20px 0;"></p>
+            <div style="display: flex; justify-content: center; gap: 15px;">
+                <button id="confirm-btn" style="background-color: var(--danger-color); color: white; width: 120px;">تأكيد</button>
+                <button id="cancel-btn" style="background-color: #777; color: white; width: 120px;">إلغاء</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-container" style="position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 3000; display: flex; flex-direction: column; gap: 10px;">
+        <!-- Toasts will be appended here -->
+    </div>
+
     <script>
         // --- State Management ---
         const AppState = {
@@ -660,6 +795,8 @@
             adminControls: document.getElementById('admin-controls'),
             createTaskBtn: document.getElementById('create-task-btn'),
             manageUsersBtn: document.getElementById('manage-users-btn'),
+            trashBtn: document.getElementById('trash-btn'),
+            trashModal: document.getElementById('trash-modal'),
             taskModal: document.getElementById('task-modal'),
             taskForm: document.getElementById('task-form'),
             taskAssignedTo: document.getElementById('task-assigned-to'),
@@ -681,6 +818,7 @@
             resetError: document.getElementById('reset-error'),
             registerPage: document.getElementById('register-page'),
             registerForm: document.getElementById('register-form'),
+
             registerError: document.getElementById('register-error'),
             notificationBtn: document.getElementById('notification-btn'),
             notificationBadge: document.getElementById('notification-badge'),
@@ -695,7 +833,11 @@
             tasksPagination: document.getElementById('tasks-pagination'),
             usersPagination: document.getElementById('users-pagination'),
             spinner: document.getElementById('loading-spinner'),
+            backToTopBtn: document.getElementById('back-to-top-btn'),
         };
+        // Add confirmation modal elements to dom object
+        dom.confirmationModal = document.getElementById('confirmation-modal');
+        dom.confirmBtn = document.getElementById('confirm-btn');
 
         // --- API Helper ---
         async function apiCall(endpoint, method = 'GET', body = null) {
@@ -724,8 +866,11 @@
                 if (response.status === 204) return null; // No Content
                 return await response.json();
             } catch (error) {
+                // إذا انتهت صلاحية التوكن أو كان غير صالح، قم بتسجيل الخروج وإعادة التوجيه
                 if (error.status === 401 || error.status === 403) {
                     dom.logoutBtn.click();
+                    logoutAndRedirect();
+                    throw new Error('Session expired. Please log in again.'); // منع استكمال الكود
                 }
                 console.error('API Error:', error);
                 alert(`Error: ${error.message}`);
@@ -736,12 +881,12 @@
         }
 
         // --- Auth Flow ---
-        dom.loginForm.addEventListener('submit', async (e) => {
+        dom.loginForm.addEventListener('submit', async function(e) {
             e.preventDefault();
             dom.loginError.style.display = 'none';
             const email = document.getElementById('email').value;
             const password = document.getElementById('password').value;
-            try {
+            await withLoading(this.querySelector('button'), async () => {
                 const data = await apiCall('/api/auth/login', 'POST', { email, password });
                 AppState.token = data.token;
                 AppState.user = data.user;
@@ -754,19 +899,21 @@
                     url.search = '';
                     window.history.replaceState({}, document.title, url);
                 }
-            } catch (error) {
+            }).catch(() => {
                 dom.loginError.textContent = 'فشل تسجيل الدخول. تحقق من بياناتك.';
                 dom.loginError.style.display = 'block';
-            }
-        });
+            });
+        }); // Note: changed to function to get 'this'
 
-        dom.logoutBtn.addEventListener('click', () => {
+        function logoutAndRedirect() {
             localStorage.removeItem('daadToken');
             localStorage.removeItem('daadUser');
             AppState.token = null;
             AppState.user = null;
             showLoginPage();
-        });
+        }
+
+        dom.logoutBtn.addEventListener('click', logoutAndRedirect);
 
         function checkInitialAuth() {
             const token = localStorage.getItem('daadToken');
@@ -798,7 +945,12 @@
         function showAppShell() {
             dom.loginPage.style.display = 'none';
             dom.appShell.style.display = 'block';
-            dom.userInfo.textContent = `مرحباً، ${AppState.user.name} (${AppState.user.role})`;
+            let roleText = AppState.user.role === 'Admin' ? 'مدير فريق' : 'موظف';
+            dom.userInfo.textContent = `مرحباً، ${AppState.user.name} (${roleText})`;
+            if (AppState.user.role === 'Admin') {
+                document.querySelector('header h1').textContent = `فريق ${AppState.user.name}`;
+            }
+
             // Start fetching notifications periodically
             fetchNotifications();
             setInterval(fetchNotifications, 5 * 60 * 1000); // every 5 minutes
@@ -864,20 +1016,49 @@
         }
 
         async function renderAdminDashboard() {
+            dom.dashboard.innerHTML = `<h3>لوحة تحكم المدير</h3>`; // Clear and add title
             const data = await apiCall('/api/reports/admin');
             const tasksOverview = data.tasksOverview.reduce((acc, item) => {
                 acc[item.status] = item.count;
                 return acc;
             }, { Todo: 0, 'In Progress': 0, Done: 0 });
 
-            dom.dashboard.innerHTML = `
-                <h3>لوحة تحكم المدير</h3>
-                <div class="dashboard-grid">
-                    <div class="card"><h3>إجمالي الموظفين</h3><div class="value">${data.usersCount}</div></div>
-                    <div class="card"><h3>المهام المفتوحة</h3><div class="value">${(tasksOverview.Todo || 0) + (tasksOverview['In Progress'] || 0)}</div></div>
-                    <div class="card"><h3>المهام المتأخرة</h3><div class="value">${data.overdueTasks}</div></div>
-                    <div class="card"><h3>المهام المنجزة</h3><div class="value">${tasksOverview.Done || 0}</div></div>
-                </div>
+            const layoutContainer = document.createElement('div');
+            layoutContainer.className = 'dashboard-layout';
+
+            const cardsContainer = document.createElement('div');
+            cardsContainer.className = 'dashboard-grid';
+            cardsContainer.innerHTML = `
+                <div class="card"><h3>إجمالي الموظفين</h3><div class="value">${data.usersCount}</div></div>
+                <div class="card"><h3>المهام المفتوحة</h3><div class="value">${(tasksOverview.Todo || 0) + (tasksOverview['In Progress'] || 0)}</div></div>
+                <div class="card"><h3>المهام المتأخرة</h3><div class="value">${data.overdueTasks}</div></div>
+                <div class="card"><h3>المهام المنجزة</h3><div class="value">${tasksOverview.Done || 0}</div></div>
+            `;
+
+            const chartContainer = document.createElement('div');
+            chartContainer.innerHTML = `<canvas id="tasksChart"></canvas>`;
+
+            layoutContainer.appendChild(cardsContainer);
+            layoutContainer.appendChild(chartContainer);
+            dom.dashboard.appendChild(layoutContainer);
+
+            // Render Chart
+            const ctx = document.getElementById('tasksChart').getContext('2d');
+            new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['للعمل (Todo)', 'قيد التنفيذ (In Progress)', 'منجزة (Done)'],
+                    datasets: [{
+                        label: 'توزيع المهام',
+                        data: [tasksOverview.Todo, tasksOverview['In Progress'], tasksOverview.Done],
+                        backgroundColor: ['#e74c3c', '#f39c12', '#2ecc71'],
+                        borderColor: 'var(--primary-color)',
+                        borderWidth: 2
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { labels: { color: 'var(--text-color)' } } }                }
             `;
         }
 
@@ -930,9 +1111,20 @@
             }, {});
 
             AppState.users.forEach(user => {
+                let workloadClass = 'workload-low';
+                if (user.open_tasks_count >= 3 && user.open_tasks_count <= 5) {
+                    workloadClass = 'workload-medium';
+                } else if (user.open_tasks_count > 5) {
+                    workloadClass = 'workload-high';
+                }
+
                 const userRow = document.createElement('tr');
+                userRow.className = workloadClass;
                 userRow.innerHTML = `
-                    <td>${user.name}</td>
+                    <td>
+                        ${user.name} 
+                        <span class="workload-indicator">(${user.open_tasks_count} مهام مفتوحة)</span>
+                    </td>
                     <td>${user.email}</td>
                     <td>${rolesMap[user.role_id] || 'N/A'}</td>
                     <td>
@@ -984,6 +1176,23 @@
             renderUserPagination();
         }
 
+        function formatDueDate(dueDate) {
+            if (!dueDate) return { text: 'N/A', isDueToday: false };
+            const now = new Date();
+            const due = new Date(dueDate);
+            // Reset time part to compare dates only
+            now.setHours(0, 0, 0, 0);
+            due.setHours(0, 0, 0, 0);
+
+            const diffTime = due.getTime() - now.getTime();
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+            if (diffDays < 0) return { text: `متأخرة ${Math.abs(diffDays)} يوم`, isDueToday: false };
+            if (diffDays === 0) return { text: 'اليوم', isDueToday: true };
+            if (diffDays === 1) return { text: 'غداً', isDueToday: false };
+            return { text: `متبقي ${diffDays} أيام`, isDueToday: false };
+        }
+
         function renderTasks() {
             dom.tasksContainer.innerHTML = '';
             if (AppState.tasks.length === 0) {
@@ -991,19 +1200,49 @@
                 return;
             }
             AppState.tasks.forEach(task => {
+                const dueDateInfo = formatDueDate(task.due_date);
+                let progressHTML = '';
+                if (task.due_date && task.status !== 'Done') {
+                    const startDate = new Date(task.created_at).getTime();
+                    const dueDate = new Date(task.due_date).getTime();
+                    const now = new Date().getTime();
+
+                    let progressPercent = 0;
+                    if (now > startDate && dueDate > startDate) {
+                        progressPercent = Math.min(100, ((now - startDate) / (dueDate - startDate)) * 100);
+                    }
+
+                    if (now > dueDate) {
+                        progressPercent = 100; // Overdue
+                    }
+
+                    let barColor = 'var(--success-color)'; // Green
+                    if (progressPercent > 75) {
+                        barColor = '#f39c12'; // Orange
+                    }
+                    if (progressPercent >= 100) {
+                        barColor = 'var(--danger-color)'; // Red
+                    }
+
+                    progressHTML = `
+                        <div class="progress-bar-container">
+                            <div class="progress-bar" style="width: ${progressPercent}%; background-color: ${barColor};"></div>
+                        </div>`;
+                }
                 const taskEl = document.createElement('div');
-                taskEl.className = `task-item priority-${task.priority}`;
+                taskEl.className = `task-item priority-${task.priority} ${dueDateInfo.isDueToday ? 'due-today' : ''}`;
                 taskEl.innerHTML = `
                     <div>
                         <div class="title">${task.title}</div>
                         <div class="details">
                             <span>${AppState.user.role === 'Admin' ? 'مسندة إلى: ' + (task.assigned_to_name || 'غير مسندة') : ''}</span>
-                            | <span>تاريخ الاستحقاق: ${task.due_date || 'N/A'}</span>
+                            | <span>تاريخ الاستحقاق: ${task.due_date || 'N/A'} (${dueDateInfo.text})</span>
                         </div>
                         <div class="attachments-list">
                             ${task.attachments && task.attachments.length > 0 ? '<strong>المرفقات:</strong>' : ''}
                             ${task.attachments ? task.attachments.map(att => `<a href="/api/attachments/${att.id}" target="_blank">${att.filename}</a>`).join(', ') : ''}
                         </div>
+                        ${progressHTML}
                     </div>
                     <div class="actions">
                         <select class="status-changer" data-task-id="${task.id}">
@@ -1070,6 +1309,9 @@
             // Fetch and render comments
             await renderComments(taskId);
 
+            // Fetch and render activity timeline
+            await renderActivityTimeline(taskId);
+
             dom.taskDetailsModal.style.display = 'flex';
         }
 
@@ -1093,6 +1335,30 @@
                 }
             } catch (error) {
                 dom.commentsContainer.innerHTML = '<p>فشل تحميل التعليقات.</p>';
+            }
+        }
+
+        async function renderActivityTimeline(taskId) {
+            const timelineContainer = document.getElementById('activity-timeline-container');
+            timelineContainer.innerHTML = '<p>يتم تحميل سجل النشاط...</p>';
+            try {
+                const activities = await apiCall(`/api/tasks/${taskId}/activity`);
+                timelineContainer.innerHTML = '';
+                if (activities.length === 0) {
+                    timelineContainer.innerHTML = '<p>لا يوجد سجل نشاط لهذه المهمة.</p>';
+                } else {
+                    activities.forEach(activity => {
+                        const activityEl = document.createElement('div');
+                        activityEl.className = 'timeline-item';
+                        activityEl.innerHTML = `
+                            <div class="timeline-content"><strong>${activity.user_name || 'النظام'}</strong> ${activity.action}: ${activity.details}</div>
+                            <div class="timeline-meta">${new Date(activity.created_at).toLocaleString()}</div>
+                        `;
+                        timelineContainer.appendChild(activityEl);
+                    });
+                }
+            } catch (error) {
+                timelineContainer.innerHTML = '<p>فشل تحميل سجل النشاط.</p>';
             }
         }
 
@@ -1129,7 +1395,7 @@
             try {
                 await apiCall('/api/tasks', 'POST', taskData);
                 dom.taskModal.style.display = 'none';
-                await loadData(); // Reload all data
+                await fetchAndRenderTasks(); // Reload tasks
             } catch (error) {
                 alert('فشل إنشاء المهمة.');
             }
@@ -1210,15 +1476,15 @@
             }
 
             if (e.target.classList.contains('delete-user-btn')) {
-                if (confirm('هل أنت متأكد من حذف هذا المستخدم؟ لا يمكن التراجع عن هذا الإجراء.')) {
+                showConfirmation('هل أنت متأكد من حذف هذا المستخدم؟ لا يمكن التراجع عن هذا الإجراء.', async () => {
                     try {
                         await apiCall(`/api/users/${userId}`, 'DELETE');
-                        await loadData(true); // Reload user data only
-                        renderUsers();
+                        showToast('تم حذف المستخدم بنجاح.', 'success');
+                        await fetchAndRenderUsers(PaginationState.users.currentPage);
                     } catch (error) {
-                        alert('فشل حذف المستخدم.');
+                        showToast('فشل حذف المستخدم.', 'error');
                     }
-                }
+                });
             }
         });
 
@@ -1241,31 +1507,17 @@
             const method = userId ? 'PUT' : 'POST';
             const endpoint = userId ? `/api/users/${userId}` : '/api/users';
 
-            await apiCall(endpoint, method, userData);
-            // After adding/editing a user, refresh the user list for dropdowns
-            if (AppState.user.role === 'Admin') {
-                const usersResponse = await apiCall('/api/users');
-                AppState.users = usersResponse.data;
-            }
-            dom.userModal.style.display = 'none';
-            renderUsers();
-        });
-
-        dom.registerForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            dom.registerError.style.display = 'none';
-            const name = document.getElementById('register-name').value;
-            const email = document.getElementById('register-email').value;
-            const password = document.getElementById('register-password').value;
-
-            try {
-                await apiCall('/api/auth/register', 'POST', { name, email, password });
-                alert('تم إنشاء الحساب بنجاح! يمكنك الآن تسجيل الدخول.');
-                showLoginPage();
-            } catch (error) {
-                dom.registerError.textContent = error.message;
-                dom.registerError.style.display = 'block';
-            }
+            await withLoading(e.target.querySelector('button'), async () => {
+                await apiCall(endpoint, method, userData);
+                dom.userModal.style.display = 'none';
+                showToast('تم حفظ بيانات المستخدم بنجاح.', 'success');
+                await fetchAndRenderUsers(PaginationState.users.currentPage);
+                // Also refresh users for task assignment dropdown
+                if (AppState.user.role === 'Admin') {
+                    const usersResponse = await apiCall('/api/users?limit=1000'); // Get all users for dropdown
+                    AppState.users = usersResponse.data;
+                }
+            });
         });
 
         dom.addCommentForm.addEventListener('submit', async (e) => {
@@ -1276,13 +1528,15 @@
 
             if (!content) return;
 
-            try {
-                await apiCall(`/api/tasks/${taskId}/comments`, 'POST', { content });
-                contentInput.value = ''; // Clear input
-                await renderComments(taskId); // Refresh comments list
-            } catch (error) {
-                alert('فشل إضافة التعليق.');
-            }
+            await withLoading(e.target.querySelector('button'), async () => {
+                try {
+                    await apiCall(`/api/tasks/${taskId}/comments`, 'POST', { content });
+                    contentInput.value = ''; // Clear input
+                    await renderComments(taskId); // Refresh comments list
+                } catch (error) {
+                    showToast('فشل إضافة التعليق.', 'error');
+                }
+            });
         });
 
         dom.forgotPasswordForm.addEventListener('submit', async (e) => {
@@ -1317,6 +1571,67 @@
         dom.taskStatusFilter.addEventListener('change', fetchAndRenderTasks);
         dom.userSearchInput.addEventListener('input', debouncedFetchUsers);
 
+        // --- Utility Functions ---
+        function showConfirmation(message, onConfirm) {
+            document.getElementById('confirmation-message').textContent = message;
+            dom.confirmationModal.style.display = 'flex';
+
+            const confirmHandler = () => {
+                onConfirm();
+                dom.confirmationModal.style.display = 'none';
+                cleanup();
+            };
+
+            const cancelHandler = () => {
+                dom.confirmationModal.style.display = 'none';
+                cleanup();
+            };
+
+            const cleanup = () => {
+                dom.confirmBtn.removeEventListener('click', confirmHandler);
+                document.getElementById('cancel-btn').removeEventListener('click', cancelHandler);
+            };
+
+            dom.confirmBtn.addEventListener('click', confirmHandler);
+            document.getElementById('cancel-btn').addEventListener('click', cancelHandler);
+        }
+
+        function showToast(message, type = 'info') {
+            const toastContainer = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            toast.textContent = message;
+            toast.style.cssText = `
+                padding: 15px 25px;
+                border-radius: var(--border-radius);
+                color: white;
+                background-color: ${type === 'success' ? 'var(--success-color)' : type === 'error' ? 'var(--danger-color)' : '#3498db'};
+                box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+                opacity: 0;
+                transform: translateY(-20px);
+                transition: opacity 0.3s, transform 0.3s;
+            `;
+            toastContainer.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '1';
+                toast.style.transform = 'translateY(0)';
+            }, 10); // Small delay to allow transition
+
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(-20px)';
+                toast.addEventListener('transitionend', () => toast.remove());
+            }, 3000);
+        }
+
+        async function withLoading(button, action) {
+            const originalText = button.innerHTML;
+            button.disabled = true;
+            button.innerHTML = 'جاري الحفظ... <i class="spinner-icon"></i>'; // You can add a CSS spinner icon
+            await action();
+            button.disabled = false;
+            button.innerHTML = originalText;
+        }
+
         // --- Initialization ---
 
         function initializeApp() {
@@ -1324,7 +1639,7 @@
             // Load all necessary data on app start
             Promise.all([
                 fetchAndRenderTasks(),
-                // User data is now fetched on demand from the users page
+                AppState.user.role === 'Admin' ? apiCall('/api/users?limit=1000').then(u => AppState.users = u.data) : Promise.resolve(),
                 AppState.user.role === 'Admin' ? apiCall('/api/roles').then(r => AppState.roles = r) : Promise.resolve(),
             ]).then(() => {
                 // After all initial data is loaded, populate dropdowns etc.
@@ -1334,6 +1649,27 @@
 
         // --- App Entry Point ---
         document.addEventListener('DOMContentLoaded', checkInitialAuth);
+
+        // --- Back to Top Button Logic ---
+        window.onscroll = function() {
+            if (document.body.scrollTop > 100 || document.documentElement.scrollTop > 100) {
+                dom.backToTopBtn.style.display = "block";
+            } else {
+                dom.backToTopBtn.style.display = "none";
+            }
+        };
+        dom.backToTopBtn.addEventListener('click', () => {
+            document.body.scrollTop = 0; // For Safari
+            document.documentElement.scrollTop = 0; // For Chrome, Firefox, IE and Opera
+        });
+
+
+        // Add global listener for closing modals with ESC key
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                document.querySelectorAll('.modal').forEach(modal => modal.style.display = 'none');
+            }
+        });
 
         // Add forgot password link functionality
         const forgotLink = document.createElement('a');
